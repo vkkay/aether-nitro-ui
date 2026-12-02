@@ -344,7 +344,7 @@ function PortfolioHomeScreen() {
                 资产总览
               </Text>
             </View>
-            <FpsPill />
+            <FpsPill tag="portfolio" />
           </View>
 
           {/* Obsidian Card — Clean tap feedback without fighting ScrollView */}
@@ -527,7 +527,7 @@ function HoldingDetailScreen({
               compact
               onPress={() => navigation.goBack()}
             />
-            <FpsPill />
+            <FpsPill tag="portfolio" />
           </View>
 
           <View layout={{ alignItems: 'center', gap: 12, paddingTop: 4 }}>

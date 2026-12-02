@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   createStackNavigator,
-  SharedElement,
   useNavigation,
   type StackNavigationProp,
 } from 'nitro-ui-navigation'
@@ -32,7 +31,7 @@ export interface TickerData {
   changeText: string
   positive: boolean
   volumeText: string
-  paletteIndex: number
+  badgeColor: number
 }
 
 type MarketRows = {
@@ -59,8 +58,39 @@ const NAMES = [
   'Stratos Energy',
 ] as const
 const SECTORS: readonly ('科技' | '加密' | 'ETF')[] = ['科技', '加密', 'ETF']
-
 const TOTAL_TICKERS = 10000
+const HEADER_HEIGHT = 36
+const ROW_HEIGHT = 68
+
+// Isolated telemetry pub-sub so status text updates never re-render the parent List
+let latestMarketBanner = '已装载 10,000 条固定行高原生行情 · 狂滑零白屏'
+const bannerListeners = new Set<(msg: string) => void>()
+function setMarketBanner(msg: string) {
+  latestMarketBanner = msg
+  for (const fn of bannerListeners) fn(msg)
+}
+
+function MarketTelemetryBanner() {
+  const theme = useTheme()
+  const [msg, setMsg] = useState(latestMarketBanner)
+  useEffect(() => {
+    const fn = (next: string) => setMsg(next)
+    bannerListeners.add(fn)
+    return () => {
+      bannerListeners.delete(fn)
+    }
+  }, [])
+  return (
+    <View
+      layout={{ paddingHorizontal: 12, paddingVertical: 8, borderWidth: 1 }}
+      style={{ background: theme.actionSoft, borderColor: theme.action, cornerRadius: 12 }}
+    >
+      <Text fontSize={12} fontWeight="semibold" color={theme.action} numberOfLines={1}>
+        {msg}
+      </Text>
+    </View>
+  )
+}
 
 function formatTicker(
   id: string,
@@ -70,7 +100,7 @@ function formatTicker(
   price: number,
   changePct: number,
   volumeText: string,
-  paletteIndex: number,
+  badgeColor: number,
 ): TickerData {
   const positive = changePct >= 0
   return {
@@ -84,7 +114,7 @@ function formatTicker(
     changeText: `${positive ? '+' : ''}${changePct.toFixed(2)}%`,
     positive,
     volumeText,
-    paletteIndex,
+    badgeColor,
   }
 }
 
@@ -99,16 +129,8 @@ function generateMarketCatalog(count: number): TickerData[] {
     const price = 18 + ((i * 73.17) % 860)
     const changePct = (((i * 29) % 1600) - 700) / 100
     const vol = (1.2 + ((i * 19) % 880) / 10).toFixed(1)
-    out[i] = formatTicker(
-      `tk-${i}`,
-      symbol,
-      name,
-      sector,
-      price,
-      changePct,
-      `量 ${vol}M`,
-      i % AssetMonogramPalettes.length,
-    )
+    const badgeColor = (AssetMonogramPalettes[i % AssetMonogramPalettes.length] ?? AssetMonogramPalettes[0])[0]
+    out[i] = formatTicker(`tk-${i}`, symbol, name, sector, price, changePct, `量 ${vol}M`, badgeColor)
   }
   return out
 }
@@ -128,6 +150,7 @@ function buildRowsFromCatalog(
       rows.push({
         type: 'header',
         key: `grp-${sectorFilter}-${group}`,
+        height: HEADER_HEIGHT,
         data: {
           title: sectorFilter === '全部' ? `全球精选市场 · 区块 ${group}` : `${sectorFilter}板块 · 区块 ${group}`,
           countText: `#${visible + 1} – #${visible + 50}`,
@@ -137,6 +160,7 @@ function buildRowsFromCatalog(
     rows.push({
       type: 'ticker',
       key: tk.id,
+      height: ROW_HEIGHT,
       data: tk,
     })
     visible += 1
@@ -144,30 +168,12 @@ function buildRowsFromCatalog(
   return rows
 }
 
-function TickerBadge({ ticker, size }: { ticker: TickerData; size: number }) {
-  const pair = AssetMonogramPalettes[ticker.paletteIndex % AssetMonogramPalettes.length] ?? AssetMonogramPalettes[0]
-  return (
-    <SharedElement id={ticker.id}>
-      <View
-        layout={{ width: size, height: size, justifyContent: 'center', alignItems: 'center' }}
-        style={{
-          background: {
-            type: 'linear-gradient',
-            colors: [pair[0], pair[1]],
-            start: { x: 0, y: 0 },
-            end: { x: 1, y: 1 },
-          },
-          cornerRadius: size > 64 ? 22 : 12,
-        }}
-      >
-        <Text fontSize={size > 64 ? 20 : 11} fontWeight="bold" color={0xffffffff} numberOfLines={1}>
-          {ticker.symbol.slice(0, 4)}
-        </Text>
-      </View>
-    </SharedElement>
-  )
-}
-
+/**
+ * Ultra-lean Apple Stocks-style row:
+ * - Fixed height (68pt) avoids dynamic self-sizing measurement during fast flings
+ * - Solid monogram badge (no per-row linear-gradient or offscreen shadow pass)
+ * - Minimal native view depth for sub-millisecond cell binding
+ */
 function TickerRowView({
   ticker,
   onOpen,
@@ -191,44 +197,41 @@ function TickerRowView({
   const deltaBg = ticker.positive ? theme.gainSoft : theme.lossSoft
 
   return (
-    <View layout={{ paddingHorizontal: 16, paddingVertical: 4 }}>
-      <View
-        gestureRecognizers={gestures}
-        layout={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          paddingHorizontal: 14,
-          paddingVertical: 12,
-          gap: 12,
-          borderWidth: 1,
-        }}
-        style={{
-          background: theme.surface,
-          borderColor: theme.hairline,
-          cornerRadius: 16,
-        }}
-      >
-        <TickerBadge ticker={ticker} size={40} />
+    <View
+      gestureRecognizers={gestures}
+      layout={{
+        height: ROW_HEIGHT,
+        paddingHorizontal: 18,
+        justifyContent: 'space-between',
+      }}
+      style={{ background: theme.surface }}
+    >
+      <View layout={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <View
+          layout={{ width: 38, height: 38, justifyContent: 'center', alignItems: 'center' }}
+          style={{ background: ticker.badgeColor, cornerRadius: 11 }}
+        >
+          <Text fontSize={11} fontWeight="bold" color={0xffffffff} numberOfLines={1}>
+            {ticker.symbol.slice(0, 4)}
+          </Text>
+        </View>
+
         <View layout={{ flex: 1, gap: 2 }}>
-          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Text fontSize={14} fontWeight="bold" color={theme.ink} numberOfLines={1}>
-              {ticker.symbol}
-            </Text>
-            <Text fontSize={11} color={theme.inkTertiary} numberOfLines={1}>
-              {ticker.sector}
-            </Text>
-          </View>
+          <Text fontSize={14} fontWeight="bold" color={theme.ink} numberOfLines={1}>
+            {`${ticker.symbol} · ${ticker.sector}`}
+          </Text>
           <Text fontSize={12} color={theme.inkSecondary} numberOfLines={1}>
             {`${ticker.name} · ${ticker.volumeText}`}
           </Text>
         </View>
-        <View layout={{ alignItems: 'flex-end', gap: 4 }}>
+
+        <View layout={{ alignItems: 'flex-end', gap: 3 }}>
           <Text fontSize={15} fontWeight="semibold" color={theme.ink} numberOfLines={1}>
             {ticker.priceText}
           </Text>
           <View
-            layout={{ paddingHorizontal: 8, paddingVertical: 2.5 }}
-            style={{ background: deltaBg, cornerRadius: 7 }}
+            layout={{ paddingHorizontal: 8, paddingVertical: 2 }}
+            style={{ background: deltaBg, cornerRadius: 6 }}
           >
             <Text fontSize={11} fontWeight="semibold" color={deltaColor} numberOfLines={1}>
               {ticker.changeText}
@@ -236,6 +239,8 @@ function TickerRowView({
           </View>
         </View>
       </View>
+
+      <View layout={{ height: 1, marginLeft: 50 }} style={{ background: theme.hairline }} />
     </View>
   )
 }
@@ -245,9 +250,9 @@ function MarketsListScreen() {
   const insets = useSafeAreaInsets()
   const navigation = useNavigation<StackNavigationProp<MarketStackParams, 'MarketsList'>>()
   const [sector, setSector] = useState<'全部' | '科技' | '加密' | 'ETF'>('全部')
+  const [scaleSize, setScaleSize] = useState<500 | 10000>(10000)
   const [liveFeed, setLiveFeed] = useState(false)
   const [sortDesc, setSortDesc] = useState(true)
-  const [telemetry, setTelemetry] = useState('已装载 10,000 条原生复用行情 · 狂滑零白屏')
   const [totalShown, setTotalShown] = useState(TOTAL_TICKERS)
   const ipoSeqRef = useRef(0)
 
@@ -255,6 +260,8 @@ function MarketsListScreen() {
   if (catalogRef.current === null) {
     catalogRef.current = generateMarketCatalog(TOTAL_TICKERS)
   }
+
+  const currentRowsRef = useRef<ListItem<MarketRows>[]>([])
 
   const [dataSource] = useState<ListDataSource<MarketRows>>(() => {
     const t0 = performance.now()
@@ -265,11 +272,13 @@ function MarketsListScreen() {
           a.data.priceText === b.data.priceText && a.data.changeText === b.data.changeText,
       },
     })
-    ds.replaceData(buildRowsFromCatalog(catalogRef.current!, '全部'), false)
+    const initial = buildRowsFromCatalog(catalogRef.current!, '全部')
+    currentRowsRef.current = initial
+    ds.replaceData(initial, false)
     const dt = performance.now() - t0
     setTimeout(() => {
-      setTelemetry(`初始装载 10,000 支标的耗时 ${dt.toFixed(1)} ms`)
-      recordPerfEvent('10K列表', '初始装载 10,000 行', dt)
+      setMarketBanner(`初始装载 10,000 支固定行高标的耗时 ${dt.toFixed(1)} ms`)
+      recordPerfEvent('10K列表', '初始装载 10,000 行 (固定高)', dt)
     }, 0)
     return ds
   })
@@ -279,18 +288,18 @@ function MarketsListScreen() {
       header: ({ item }) => (
         <View
           layout={{
+            height: HEADER_HEIGHT,
             flexDirection: 'row',
             justifyContent: 'space-between',
             alignItems: 'center',
-            paddingHorizontal: 20,
-            paddingTop: 14,
-            paddingBottom: 6,
+            paddingHorizontal: 18,
           }}
+          style={{ background: theme.canvas }}
         >
-          <Text fontSize={12} fontWeight="semibold" color={theme.inkSecondary}>
+          <Text fontSize={12} fontWeight="semibold" color={theme.inkSecondary} numberOfLines={1}>
             {item.data.title}
           </Text>
-          <Text fontSize={11} color={theme.inkTertiary}>
+          <Text fontSize={11} color={theme.inkTertiary} numberOfLines={1}>
             {item.data.countText}
           </Text>
         </View>
@@ -308,47 +317,78 @@ function MarketsListScreen() {
   const handleFilter = (nextSector: '全部' | '科技' | '加密' | 'ETF') => {
     setSector(nextSector)
     const t0 = performance.now()
-    const rows = buildRowsFromCatalog(catalogRef.current!, nextSector)
+    const sourceSlice = scaleSize === 500 ? catalogRef.current!.slice(0, 500) : catalogRef.current!
+    const rows = buildRowsFromCatalog(sourceSlice, nextSector)
+    currentRowsRef.current = rows
     dataSource.replaceData(rows, false)
     const dt = performance.now() - t0
     const count = rows.filter((r) => r.type === 'ticker').length
     setTotalShown(count)
-    setTelemetry(`切换「${nextSector}」(${count.toLocaleString()} 支) Diff 耗时 ${dt.toFixed(1)} ms`)
-    recordPerfEvent('10K列表', `筛选「${nextSector}」${count}行`, dt)
+    setMarketBanner(`切换「${nextSector}」(${count.toLocaleString()} 支) Diff 耗时 ${dt.toFixed(1)} ms`)
+    recordPerfEvent('行情列表', `筛选「${nextSector}」${count}行`, dt)
+  }
+
+  const handleToggleScale = () => {
+    const nextScale: 500 | 10000 = scaleSize === 10000 ? 500 : 10000
+    setScaleSize(nextScale)
+    const t0 = performance.now()
+    const sourceSlice = nextScale === 500 ? catalogRef.current!.slice(0, 500) : catalogRef.current!
+    const rows = buildRowsFromCatalog(sourceSlice, sector)
+    currentRowsRef.current = rows
+    dataSource.replaceData(rows, false)
+    const dt = performance.now() - t0
+    const count = rows.filter((r) => r.type === 'ticker').length
+    setTotalShown(count)
+    setMarketBanner(`切换规模至 ${nextScale === 500 ? '500行(商用)' : '10,000行(极限)'} · 耗时 ${dt.toFixed(1)} ms`)
+    recordPerfEvent('行情列表', `切换规模至 ${count} 行`, dt)
   }
 
   const handleInsertIpo = () => {
     const t0 = performance.now()
     ipoSeqRef.current += 1
     const seq = ipoSeqRef.current
+    const badgeColor = (AssetMonogramPalettes[seq % AssetMonogramPalettes.length] ?? AssetMonogramPalettes[0])[0]
     const tk = formatTicker(
       `ipo-${seq}`,
       `IPO${seq}`,
-      `新股实时上市 #${seq} (原生插入动画)`,
+      `新股实时上市 #${seq}`,
       '科技',
       128 + seq * 7.5,
       12.4 + (seq % 15),
       '量 99.8M',
-      seq % AssetMonogramPalettes.length,
+      badgeColor,
     )
     catalogRef.current!.unshift(tk)
-    dataSource.insertItem(1, { type: 'ticker', key: tk.id, data: tk })
+    const newRow: ListItem<MarketRows, 'ticker'> = {
+      type: 'ticker',
+      key: tk.id,
+      height: ROW_HEIGHT,
+      data: tk,
+    }
+    currentRowsRef.current.splice(1, 0, newRow)
+    dataSource.insertItem(1, newRow)
     const dt = performance.now() - t0
     setTotalShown((c) => c + 1)
-    setTelemetry(`顶部原生插入 IPO${seq} · 耗时 ${dt.toFixed(2)} ms`)
+    setMarketBanner(`顶部原生插入 IPO${seq} · 耗时 ${dt.toFixed(2)} ms`)
     recordPerfEvent('10K列表', `insertItem 顶部插入 IPO${seq}`, dt)
   }
 
-  const handleBatchPatch = () => {
+  /**
+   * Batches N row mutations into ONE single replaceData(next, false) call
+   * instead of N animated updateItem snapshots (huge UIKit UICollectionView win!).
+   */
+  const patchTopRowsSingleCommit = (countToPatch: number, label: string, logToRecorder: boolean) => {
     const t0 = performance.now()
+    const rows = currentRowsRef.current.slice()
     let updated = 0
-    for (let i = 1; i < Math.min(35, dataSource.itemCount) && updated < 15; i++) {
-      const row = dataSource.getItem(i)
-      if (row.type === 'ticker') {
-        const drift = (Math.random() - 0.45) * 4.5
+    const limit = Math.min(32, rows.length)
+    for (let i = 1; i < limit && updated < countToPatch; i++) {
+      const row = rows[i]
+      if (row && row.type === 'ticker') {
+        const drift = (Math.random() - 0.45) * 4.2
         const nextPrice = Math.max(1, row.data.price + drift)
-        const nextPct = Math.max(-19.9, Math.min(29.9, row.data.changePct + drift * 0.25))
-        dataSource.updateItem(i, {
+        const nextPct = Math.max(-19.9, Math.min(29.9, row.data.changePct + drift * 0.22))
+        rows[i] = {
           ...row,
           data: formatTicker(
             row.data.id,
@@ -358,66 +398,45 @@ function MarketsListScreen() {
             nextPrice,
             nextPct,
             row.data.volumeText,
-            row.data.paletteIndex,
+            row.data.badgeColor,
           ),
-        })
+        }
         updated += 1
       }
     }
+    currentRowsRef.current = rows
+    dataSource.replaceData(rows, false)
     const dt = performance.now() - t0
-    setTelemetry(`定点原地更新 ${updated} 支报价 · 耗时 ${dt.toFixed(2)} ms`)
-    recordPerfEvent('10K列表', `updateItem 批量刷新 ${updated} 行`, dt)
+    setMarketBanner(`${label}（单次批量提交 ${updated} 行）· 耗时 ${dt.toFixed(1)} ms`)
+    if (logToRecorder) {
+      recordPerfEvent('10K列表', `单次合并刷新 ${updated} 行`, dt)
+    }
   }
 
   const handleSortByGain = () => {
     const t0 = performance.now()
     const nextDesc = !sortDesc
     setSortDesc(nextDesc)
-    const sorted = [...catalogRef.current!].sort((a, b) =>
+    const base = scaleSize === 500 ? catalogRef.current!.slice(0, 500) : catalogRef.current!
+    const sorted = [...base].sort((a, b) =>
       nextDesc ? b.changePct - a.changePct : a.changePct - b.changePct,
     )
-    catalogRef.current = sorted
+    if (scaleSize === 10000) catalogRef.current = sorted
     const rows = buildRowsFromCatalog(sorted, sector)
+    currentRowsRef.current = rows
     dataSource.replaceData(rows, false)
     const dt = performance.now() - t0
-    setTelemetry(`10,000 条${nextDesc ? '涨幅降序' : '涨幅升序'} Diff 耗时 ${dt.toFixed(1)} ms`)
-    recordPerfEvent('10K列表', `10K 全量排序 (${nextDesc ? '降序' : '升序'})`, dt)
+    setMarketBanner(`${sorted.length.toLocaleString()} 条${nextDesc ? '涨幅降序' : '涨幅升序'} Diff 耗时 ${dt.toFixed(1)} ms`)
+    recordPerfEvent('行情列表', `${sorted.length} 行全量排序 (${nextDesc ? '降序' : '升序'})`, dt)
   }
 
   useEffect(() => {
     if (!liveFeed) return
     const timer = setInterval(() => {
-      const t0 = performance.now()
-      let touched = 0
-      const maxScan = Math.min(24, dataSource.itemCount)
-      for (let i = 0; i < maxScan && touched < 6; i++) {
-        const idx = 1 + Math.floor(Math.random() * Math.max(1, maxScan - 1))
-        const row = dataSource.getItem(idx)
-        if (row.type === 'ticker') {
-          const drift = (Math.random() - 0.48) * 2.8
-          const nextPrice = Math.max(1, row.data.price + drift)
-          const nextPct = Math.max(-19.9, Math.min(29.9, row.data.changePct + drift * 0.18))
-          dataSource.updateItem(idx, {
-            ...row,
-            data: formatTicker(
-              row.data.id,
-              row.data.symbol,
-              row.data.name,
-              row.data.sector,
-              nextPrice,
-              nextPct,
-              row.data.volumeText,
-              row.data.paletteIndex,
-            ),
-          })
-          touched += 1
-        }
-      }
-      const dt = performance.now() - t0
-      setTelemetry(`实时推流开启中 · 每 200ms 刷新 ${touched} 支 (${dt.toFixed(2)} ms)`)
-    }, 200)
+      patchTopRowsSingleCommit(8, '实时跳价运行中', false)
+    }, 450)
     return () => clearInterval(timer)
-  }, [liveFeed, dataSource])
+  }, [liveFeed])
 
   const sectors: readonly ('全部' | '科技' | '加密' | 'ETF')[] = ['全部', '科技', '加密', 'ETF']
 
@@ -433,10 +452,9 @@ function MarketsListScreen() {
               全球行情
             </Text>
           </View>
-          <FpsPill />
+          <FpsPill tag="markets" />
         </View>
 
-        {/* Sector Tabs */}
         <View layout={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
           {sectors.map((s) => (
             <SpringButton
@@ -447,12 +465,22 @@ function MarketsListScreen() {
               onPress={() => handleFilter(s)}
             />
           ))}
+          <SpringButton
+            label={scaleSize === 10000 ? '当前:10K' : '当前:500行'}
+            variant="glass"
+            compact
+            onPress={handleToggleScale}
+          />
         </View>
 
-        {/* Clear Interactive Benchmark Bar */}
         <View layout={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
           <SpringButton label="+新股插入" variant="glass" compact onPress={handleInsertIpo} />
-          <SpringButton label="定点更新15行" variant="glass" compact onPress={handleBatchPatch} />
+          <SpringButton
+            label="批量刷新15行"
+            variant="glass"
+            compact
+            onPress={() => patchTopRowsSingleCommit(15, '批量刷新', true)}
+          />
           <SpringButton label={sortDesc ? '万行排序↓' : '万行排序↑'} variant="glass" compact onPress={handleSortByGain} />
           <SpringButton
             label={liveFeed ? '停止跳价' : '实时跳价'}
@@ -462,25 +490,13 @@ function MarketsListScreen() {
           />
         </View>
 
-        {/* Highlighted Telemetry Pill */}
-        <View
-          layout={{ paddingHorizontal: 12, paddingVertical: 8, borderWidth: 1 }}
-          style={{
-            background: theme.actionSoft,
-            borderColor: theme.action,
-            cornerRadius: 12,
-          }}
-        >
-          <Text fontSize={12} fontWeight="semibold" color={theme.action} numberOfLines={1}>
-            {telemetry}
-          </Text>
-        </View>
+        <MarketTelemetryBanner />
       </View>
 
       <List
         dataSource={dataSource}
         renderers={renderers}
-        estimatedItemSize={76}
+        estimatedItemSize={ROW_HEIGHT}
         contentPadding={{ bottom: 24 }}
         layout={{ flex: 1 }}
       />
@@ -519,7 +535,14 @@ function TickerDetailScreen({
         layout={{ padding: 28, alignItems: 'center', gap: 14, borderWidth: 1 }}
         style={{ background: theme.surface, borderColor: theme.hairline, cornerRadius: 26 }}
       >
-        <TickerBadge ticker={ticker} size={88} />
+        <View
+          layout={{ width: 84, height: 84, justifyContent: 'center', alignItems: 'center' }}
+          style={{ background: ticker.badgeColor, cornerRadius: 22 }}
+        >
+          <Text fontSize={20} fontWeight="bold" color={0xffffffff}>
+            {ticker.symbol.slice(0, 4)}
+          </Text>
+        </View>
         <Text fontSize={24} fontWeight="bold" color={theme.ink}>{ticker.symbol}</Text>
         <Text fontSize={14} color={theme.inkSecondary}>{`${ticker.name} · ${ticker.sector}`}</Text>
         <Text fontSize={38} fontWeight="bold" color={theme.ink}>{ticker.priceText}</Text>
@@ -532,18 +555,6 @@ function TickerDetailScreen({
           </Text>
         </View>
       </View>
-
-      <View
-        layout={{ padding: 18, gap: 8, borderWidth: 1 }}
-        style={{ background: theme.surface, borderColor: theme.hairline, cornerRadius: 20 }}
-      >
-        <Text fontSize={15} fontWeight="semibold" color={theme.ink}>
-          原生列表 + 共享元素转场
-        </Text>
-        <Text fontSize={13} color={theme.inkSecondary}>
-          从 10,000 条原生复用行中点击展开，在 iOS 26+ 上驱动 UIKit 交互式 Zoom 转场，在 Android 上驱动原生 Fragment 共享元素动画。
-        </Text>
-      </View>
     </View>
   )
 }
@@ -552,13 +563,7 @@ export function MarketsTabNavigator() {
   return (
     <MarketStack.Navigator initialRouteName="MarketsList" screenOptions={{ headerShown: false }}>
       <MarketStack.Screen name="MarketsList" component={MarketsListScreen} />
-      <MarketStack.Screen
-        name="TickerDetail"
-        component={TickerDetailScreen}
-        options={({ route }) => ({
-          sharedElementId: route.params.ticker.id,
-        })}
-      />
+      <MarketStack.Screen name="TickerDetail" component={TickerDetailScreen} />
     </MarketStack.Navigator>
   )
 }

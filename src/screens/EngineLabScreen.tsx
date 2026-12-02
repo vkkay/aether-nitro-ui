@@ -535,7 +535,7 @@ export function EngineLabScreen() {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const [activeTab, setActiveTab] = useState<LabTab>('physics')
-  const perf = useLivePerf(true)
+  const perf = useLivePerf(true, `engine:${activeTab}`)
 
   return (
     <View layout={{ flex: 1, paddingTop: insets.top }} style={{ background: theme.canvas }}>

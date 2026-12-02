@@ -51,81 +51,140 @@ export function usePerfRecords(): readonly PerfRecord[] {
   return perfRecords
 }
 
-export interface LivePerfStats {
+export interface PerfSnapshot {
   fps: number
   frameMs: number
   p95Ms: number
+  maxFrameMs: number
   droppedFrames: number
   totalFrames: number
+}
+
+export interface LivePerfStats extends PerfSnapshot {
   reset: () => void
 }
 
-export function useLivePerf(active = true): LivePerfStats {
-  const [stats, setStats] = useState({
-    fps: 60,
-    frameMs: 16.6,
-    p95Ms: 16.7,
+// Global singleton rAF loop so multiple mounted tabs never spin redundant rAF timers
+let currentSnapshot: PerfSnapshot = {
+  fps: 120,
+  frameMs: 8.3,
+  p95Ms: 8.3,
+  maxFrameMs: 8.3,
+  droppedFrames: 0,
+  totalFrames: 0,
+}
+
+const perfSubscribers = new Set<(snap: PerfSnapshot) => void>()
+let rafHandle = 0
+let prevNow = 0
+let windowStart = 0
+let windowFrames = 0
+let windowMaxMs = 0
+let totalFrames = 0
+let droppedFrames = 0
+let recentDeltas: number[] = []
+let estimatedRefreshMs = 16.67
+
+function resetSingletonPerf() {
+  prevNow = performance.now()
+  windowStart = prevNow
+  windowFrames = 0
+  windowMaxMs = 0
+  totalFrames = 0
+  droppedFrames = 0
+  recentDeltas = []
+  currentSnapshot = {
+    fps: Math.round(1000 / estimatedRefreshMs),
+    frameMs: estimatedRefreshMs,
+    p95Ms: estimatedRefreshMs,
+    maxFrameMs: estimatedRefreshMs,
     droppedFrames: 0,
     totalFrames: 0,
-  })
-  const [resetEpoch, setResetEpoch] = useState(0)
+  }
+  for (const fn of perfSubscribers) fn(currentSnapshot)
+}
 
-  useEffect(() => {
-    if (!active) return
-    let rafId = 0
-    let prevNow = performance.now()
-    let windowStart = prevNow
-    let windowFrames = 0
-    let totalFrames = 0
-    let droppedFrames = 0
-    const recentDeltas: number[] = []
-    let estimatedRefreshMs = 16.67
+function tickSingleton(now: number) {
+  if (perfSubscribers.size === 0) {
+    rafHandle = 0
+    return
+  }
 
-    const tick = (now: number) => {
-      const dt = now - prevNow
-      prevNow = now
+  const dt = now - prevNow
+  prevNow = now
 
-      if (dt > 2 && dt < 200) {
-        totalFrames += 1
-        windowFrames += 1
-        recentDeltas.push(dt)
-        if (recentDeltas.length > 90) recentDeltas.shift()
+  if (dt > 2 && dt < 500) {
+    totalFrames += 1
+    windowFrames += 1
+    if (dt > windowMaxMs) windowMaxMs = dt
+    recentDeltas.push(dt)
+    if (recentDeltas.length > 120) recentDeltas.shift()
 
-        // Dynamically detect 60Hz (~16.7ms) vs 120Hz (~8.3ms) display
-        if (dt < 10.5) estimatedRefreshMs = 8.33
-        const dropThreshold = estimatedRefreshMs * 1.45
-        if (totalFrames > 10 && dt > dropThreshold) {
-          droppedFrames += 1
-        }
-      }
-
-      const elapsed = now - windowStart
-      if (elapsed >= 400) {
-        const fps = windowFrames > 0 ? Math.min(165, Math.round((windowFrames * 1000) / elapsed)) : 0
-        const frameMs = windowFrames > 0 ? elapsed / windowFrames : estimatedRefreshMs
-        const sorted = [...recentDeltas].sort((a, b) => a - b)
-        const p95Idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))
-        const p95Ms = sorted[p95Idx] ?? frameMs
-        setStats({ fps, frameMs, p95Ms, droppedFrames, totalFrames })
-        windowFrames = 0
-        windowStart = now
-      }
-      rafId = requestAnimationFrame(tick)
+    if (dt < 10.5) estimatedRefreshMs = 8.33
+    const dropThreshold = estimatedRefreshMs * 1.45
+    if (totalFrames > 15 && dt > dropThreshold) {
+      droppedFrames += 1
     }
+  }
 
-    rafId = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(rafId)
-  }, [active, resetEpoch])
+  const elapsed = now - windowStart
+  if (elapsed >= 450) {
+    const fps = windowFrames > 0 ? Math.min(165, Math.round((windowFrames * 1000) / elapsed)) : 0
+    const frameMs = windowFrames > 0 ? elapsed / windowFrames : estimatedRefreshMs
+    const sorted = [...recentDeltas].sort((a, b) => a - b)
+    const p95Idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))
+    const p95Ms = sorted[p95Idx] ?? frameMs
+    currentSnapshot = {
+      fps,
+      frameMs,
+      p95Ms,
+      maxFrameMs: windowMaxMs,
+      droppedFrames,
+      totalFrames,
+    }
+    for (const fn of perfSubscribers) fn(currentSnapshot)
+    windowFrames = 0
+    windowMaxMs = 0
+    windowStart = now
+  }
 
-  return {
-    ...stats,
-    reset: () => setResetEpoch((e) => e + 1),
+  rafHandle = requestAnimationFrame(tickSingleton)
+}
+
+function ensureSingletonLoop() {
+  if (rafHandle === 0 && perfSubscribers.size > 0) {
+    prevNow = performance.now()
+    windowStart = prevNow
+    rafHandle = requestAnimationFrame(tickSingleton)
   }
 }
 
-export function FpsPill({ active = true }: { active?: boolean }) {
+export function useLivePerf(active = true, _sourceTag = 'screen'): LivePerfStats {
+  const [stats, setStats] = useState<PerfSnapshot>(currentSnapshot)
+
+  useEffect(() => {
+    if (!active) return
+    const listener = (snap: PerfSnapshot) => setStats(snap)
+    perfSubscribers.add(listener)
+    ensureSingletonLoop()
+    return () => {
+      perfSubscribers.delete(listener)
+      if (perfSubscribers.size === 0 && rafHandle !== 0) {
+        cancelAnimationFrame(rafHandle)
+        rafHandle = 0
+      }
+    }
+  }, [active])
+
+  return {
+    ...stats,
+    reset: resetSingletonPerf,
+  }
+}
+
+export function FpsPill({ active = true, tag = 'pill' }: { active?: boolean; tag?: string }) {
   const theme = useTheme()
-  const { fps, frameMs } = useLivePerf(active)
+  const { fps, frameMs } = useLivePerf(active, tag)
   const dotColor = fps >= 55 ? theme.gain : fps >= 40 ? theme.gold : theme.loss
 
   return (
