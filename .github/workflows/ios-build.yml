@@ -1,18 +1,16 @@
 name: Build iOS Device IPA (Xcode 27)
 
 on:
-  push:
-    branches: ["main"]
   workflow_dispatch:
     inputs:
       configuration:
-        description: "Release (Static Hermes standalone) or Debug (connect to Linux bun run start)"
+        description: "Debug (recommended: install once, then 1s hot-reload from Linux) or Release (Static Hermes standalone)"
         required: true
-        default: "Release"
+        default: "Debug"
         type: choice
         options:
-          - Release
           - Debug
+          - Release
 
 jobs:
   build-ios-device:
@@ -25,12 +23,19 @@ jobs:
         run: |
           uname -m
           xcodebuild -version
-          xcodebuild -showsdks
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+
+      - name: Restore Xcode DerivedData cache
+        uses: actions/cache@v4
+        with:
+          path: .nitro/build-ios
+          key: xcode27-ios-${{ inputs.configuration || 'Debug' }}-${{ hashFiles('bun.lock', 'ios/nitro-ui.json', 'app.json') }}
+          restore-keys: |
+            xcode27-ios-${{ inputs.configuration || 'Debug' }}-
 
       - name: Install dependencies & prepare NitroUI
         run: |
@@ -40,7 +45,7 @@ jobs:
 
       - name: Build unsigned iOS device app (arm64 iphoneos)
         env:
-          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+          BUILD_CONFIG: ${{ inputs.configuration || 'Debug' }}
         run: |
           xcodebuild \
             -project ios/NitroUI.xcodeproj \
@@ -49,14 +54,15 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath .nitro/build-ios \
+            -quiet \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package unsigned .ipa for Sideloader / SideStore
+      - name: Package unsigned .ipa
         env:
-          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+          BUILD_CONFIG: ${{ inputs.configuration || 'Debug' }}
         run: |
           APP_PATH=$(find .nitro/build-ios/Build/Products -maxdepth 3 -name "*.app" | head -n 1)
           echo "Packaged app: $APP_PATH"
@@ -69,6 +75,6 @@ jobs:
       - name: Upload unsigned .ipa artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Aether-iOS-${{ inputs.configuration || 'Release' }}
+          name: Aether-iOS-${{ inputs.configuration || 'Debug' }}
           path: Aether-iOS-*-unsigned.ipa
           retention-days: 14

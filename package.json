@@ -8,6 +8,7 @@
   "scripts": {
     "postinstall": "nitro-ui prepare",
     "start": "nitro-ui start",
+    "dev:ios": "bash scripts/dev-ios.sh",
     "ios": "nitro-ui ios",
     "android": "nitro-ui android",
     "typecheck": "tsc --noEmit"

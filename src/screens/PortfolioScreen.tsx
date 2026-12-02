@@ -7,9 +7,7 @@ import {
   type StackNavigationProp,
 } from 'nitro-ui-navigation'
 import {
-  GestureRecognizerState,
   Image,
-  PanGestureRecognizer,
   ScrollView,
   ScrollViewContent,
   TapGestureRecognizer,
@@ -17,14 +15,13 @@ import {
   useSafeAreaInsets,
   View,
   type ImageProps,
-  type ViewRef,
 } from 'nitro-ui-renderer'
 import arrowUpRightIcon from '../assets/icons/arrow-up-right.svg'
 import chevronLeftIcon from '../assets/icons/chevron-left.svg'
 import plusIcon from '../assets/icons/plus.svg'
 import sparkIcon from '../assets/icons/spark.svg'
 import swapIcon from '../assets/icons/swap.svg'
-import { FpsPill } from '../components/FpsMonitor'
+import { FpsPill, recordPerfEvent } from '../components/FpsMonitor'
 import { SpringButton } from '../components/SpringButton'
 import { AssetMonogramPalettes, useTheme } from '../theme'
 
@@ -179,14 +176,12 @@ function QuickActionTile({
   const gestures = useMemo(() => {
     const tap = new TapGestureRecognizer()
     tap.onTap = (_r, view) => {
-      view.animateSpring(0.28, 0.65, () => {
-        view.setScale(0.92, 0.92, 1)
-      }).startAnimation()
-      setTimeout(() => {
-        view.animateSpring(0.32, 0.65, () => {
+      if (!isLiquidGlassSupported) {
+        view.setScale(0.93, 0.93, 1)
+        view.animateSpring(0.28, 0.65, () => {
           view.setScale(1, 1, 1)
         }).startAnimation()
-      }, 90)
+      }
       onPressRef.current()
     }
     return [tap]
@@ -271,7 +266,6 @@ function HoldingRow({
           </Text>
         </View>
 
-        {/* Minimal Sparkline Bars */}
         <View layout={{ flexDirection: 'row', alignItems: 'flex-end', gap: 2.5, height: 26, marginRight: 4 }}>
           {item.bars.map((val, idx) => (
             <View
@@ -315,37 +309,26 @@ function PortfolioHomeScreen() {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const navigation = useNavigation<StackNavigationProp<PortfolioStackParams, 'PortfolioHome'>>()
-  const [actionToast, setActionToast] = useState<string>('长按或拖动黑曜石资产卡体验原生弹簧阻尼')
-  const cardStageRef = useRef<ViewRef | null>(null)
+  const [balanceHidden, setBalanceHidden] = useState(false)
+  const [actionToast, setActionToast] = useState<string>('点击卡片可切换隐私模式，360° 自由拖拽压测请切至底部「引擎」页')
 
-  const cardPanGestures = useMemo(() => {
-    const pan = new PanGestureRecognizer()
-    pan.onPan = (recognizer, view) => {
-      const stage = cardStageRef.current ?? view
-      const state = recognizer.state
-      if (state === GestureRecognizerState.Began) {
-        view.animateSpring(0.24, 0.72, () => {
-          view.setScale(1.025, 1.025, 1)
-        }).startAnimation()
-      } else if (state === GestureRecognizerState.Changed) {
-        const t = recognizer.translation(stage)
-        const dx = Math.max(-72, Math.min(72, t.x * 0.65))
-        const dy = Math.max(-36, Math.min(36, t.y * 0.5))
-        view.setTranslation(dx, dy, 0)
-        view.setRotation(dx * 0.09)
-      } else if (
-        state === GestureRecognizerState.Ended ||
-        state === GestureRecognizerState.Cancelled
-      ) {
-        view.animateSpring(0.56, 0.58, () => {
-          view.setTranslation(0, 0, 0)
-          view.setRotation(0)
-          view.setScale(1, 1, 1)
-        }).startAnimation()
-      }
+  const cardTapGestures = useMemo(() => {
+    const tap = new TapGestureRecognizer()
+    tap.onTap = (_r, view) => {
+      view.setScale(0.98, 0.98, 1)
+      view.animateSpring(0.32, 0.68, () => {
+        view.setScale(1, 1, 1)
+      }).startAnimation()
+      setBalanceHidden((h) => !h)
     }
-    return [pan]
+    return [tap]
   }, [])
+
+  const openHolding = (holding: HoldingItem) => {
+    const t0 = performance.now()
+    navigation.push('HoldingDetail', { holding })
+    recordPerfEvent('转场', `共享元素展开 ${holding.symbol}`, performance.now() - t0)
+  }
 
   return (
     <View layout={{ flex: 1, paddingTop: insets.top }} style={{ background: theme.canvas }}>
@@ -364,95 +347,90 @@ function PortfolioHomeScreen() {
             <FpsPill />
           </View>
 
-          {/* Interactive Obsidian Card — Direct Nitro HybridObject Physics */}
-          <View ref={cardStageRef} layout={{ paddingVertical: 2 }}>
-            <View
-              gestureRecognizers={cardPanGestures}
-              layout={{
-                padding: 22,
-                gap: 20,
-                borderWidth: 1,
-              }}
-              style={{
-                background: {
-                  type: 'linear-gradient',
-                  colors: [theme.obsidianTop, theme.obsidianBottom],
-                  start: { x: 0, y: 0 },
-                  end: { x: 1, y: 1 },
+          {/* Obsidian Card — Clean tap feedback without fighting ScrollView */}
+          <View
+            gestureRecognizers={cardTapGestures}
+            layout={{
+              padding: 22,
+              gap: 20,
+              borderWidth: 1,
+            }}
+            style={{
+              background: {
+                type: 'linear-gradient',
+                colors: [theme.obsidianTop, theme.obsidianBottom],
+                start: { x: 0, y: 0 },
+                end: { x: 1, y: 1 },
+              },
+              borderColor: 0xffffff1a,
+              cornerRadius: 26,
+              boxShadow: [
+                {
+                  offsetX: 0,
+                  offsetY: 16,
+                  blurRadius: 30,
+                  color: theme.isDark ? 0x00000099 : 0x1d1d1f33,
                 },
-                borderColor: 0xffffff1a,
-                cornerRadius: 26,
-                boxShadow: [
-                  {
-                    offsetX: 0,
-                    offsetY: 16,
-                    blurRadius: 30,
-                    color: theme.isDark ? 0x00000099 : 0x1d1d1f33,
-                  },
-                ],
-              }}
-            >
-              <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <View
-                    layout={{ width: 28, height: 20, borderWidth: 1 }}
-                    style={{
-                      background: {
-                        type: 'linear-gradient',
-                        colors: [0xd4af37ff, 0x92400eff],
-                        start: { x: 0, y: 0 },
-                        end: { x: 1, y: 1 },
-                      },
-                      borderColor: 0xfde68a66,
-                      cornerRadius: 5,
-                    }}
-                  />
-                  <Text fontSize={12} fontWeight="semibold" color={0xffffffaa}>
-                    OBSIDIAN METAL · 8824
-                  </Text>
-                </View>
+              ],
+            }}
+          >
+            <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <View
-                  layout={{ paddingHorizontal: 9, paddingVertical: 4 }}
-                  style={{ background: 0x30d15826, cornerRadius: 999 }}
-                >
-                  <Text fontSize={11} fontWeight="semibold" color={0x30d158ff}>
-                    +1.45% 今日
-                  </Text>
-                </View>
-              </View>
-
-              <View layout={{ gap: 6 }}>
-                <Text fontSize={12} color={0xffffff88}>
-                  总净资产估值（CNY）
-                </Text>
-                <Text fontSize={34} fontWeight="bold" color={0xffffffff}>
-                  ¥1,284,920.50
-                </Text>
-                <Text fontSize={13} fontWeight="medium" color={0x30d158ff}>
-                  +¥18,420.00 今日浮盈 · 120Hz 原生渲染
+                  layout={{ width: 28, height: 20, borderWidth: 1 }}
+                  style={{
+                    background: {
+                      type: 'linear-gradient',
+                      colors: [0xd4af37ff, 0x92400eff],
+                      start: { x: 0, y: 0 },
+                      end: { x: 1, y: 1 },
+                    },
+                    borderColor: 0xfde68a66,
+                    cornerRadius: 5,
+                  }}
+                />
+                <Text fontSize={12} fontWeight="semibold" color={0xffffffaa}>
+                  OBSIDIAN METAL · 8824
                 </Text>
               </View>
-
               <View
-                layout={{
-                  flexDirection: 'row',
-                  justifyContent: 'space-between',
-                  paddingTop: 14,
-                  borderWidth: 0,
-                }}
+                layout={{ paddingHorizontal: 9, paddingVertical: 4 }}
+                style={{ background: 0x30d15826, cornerRadius: 999 }}
               >
-                <View layout={{ gap: 2 }}>
-                  <Text fontSize={11} color={0xffffff77}>可用现金</Text>
-                  <Text fontSize={14} fontWeight="semibold" color={0xffffffff}>¥148,200</Text>
-                </View>
-                <View layout={{ gap: 2 }}>
-                  <Text fontSize={11} color={0xffffff77}>持仓市值</Text>
-                  <Text fontSize={14} fontWeight="semibold" color={0xffffffff}>¥1,136,720</Text>
-                </View>
-                <View layout={{ gap: 2, alignItems: 'flex-end' }}>
-                  <Text fontSize={11} color={0xffffff77}>年化收益</Text>
-                  <Text fontSize={14} fontWeight="semibold" color={0xfbbf24ff}>+24.8%</Text>
-                </View>
+                <Text fontSize={11} fontWeight="semibold" color={0x30d158ff}>
+                  +1.45% 今日
+                </Text>
+              </View>
+            </View>
+
+            <View layout={{ gap: 6 }}>
+              <Text fontSize={12} color={0xffffff88}>
+                {balanceHidden ? '总净资产估值（隐私已开启 · 点卡片恢复）' : '总净资产估值（CNY · 点卡片切换隐私）'}
+              </Text>
+              <Text fontSize={34} fontWeight="bold" color={0xffffffff}>
+                {balanceHidden ? '¥ ••••••••' : '¥1,284,920.50'}
+              </Text>
+              <Text fontSize={13} fontWeight="medium" color={0x30d158ff}>
+                {balanceHidden ? '今日收益已隐藏' : '+¥18,420.00 今日浮盈 · 原生零桥接渲染'}
+              </Text>
+            </View>
+
+            <View layout={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 14 }}>
+              <View layout={{ gap: 2 }}>
+                <Text fontSize={11} color={0xffffff77}>可用现金</Text>
+                <Text fontSize={14} fontWeight="semibold" color={0xffffffff}>
+                  {balanceHidden ? '••••' : '¥148,200'}
+                </Text>
+              </View>
+              <View layout={{ gap: 2 }}>
+                <Text fontSize={11} color={0xffffff77}>持仓市值</Text>
+                <Text fontSize={14} fontWeight="semibold" color={0xffffffff}>
+                  {balanceHidden ? '••••' : '¥1,136,720'}
+                </Text>
+              </View>
+              <View layout={{ gap: 2, alignItems: 'flex-end' }}>
+                <Text fontSize={11} color={0xffffff77}>年化收益</Text>
+                <Text fontSize={14} fontWeight="semibold" color={0xfbbf24ff}>+24.8%</Text>
               </View>
             </View>
           </View>
@@ -462,37 +440,28 @@ function PortfolioHomeScreen() {
             <QuickActionTile
               label="存入"
               icon={plusIcon}
-              onPress={() => setActionToast('已触发 LiquidGlass 原生存入快捷入口')}
+              onPress={() => setActionToast('已响应「存入」：iOS 26+ 原生 LiquidGlass 触摸光晕')}
             />
             <QuickActionTile
               label="划转"
               icon={arrowUpRightIcon}
-              onPress={() => setActionToast('已触发全球多币种实时划转')}
+              onPress={() => setActionToast('已响应「划转」：全球多币种实时通道就绪')}
             />
             <QuickActionTile
               label="兑换"
               icon={swapIcon}
-              onPress={() => setActionToast('汇率实时锁定：USD/CNY 7.1842')}
+              onPress={() => setActionToast('已响应「兑换」：USD/CNY 实时牌价 7.1842')}
             />
             <QuickActionTile
               label="智投"
               icon={sparkIcon}
-              onPress={() => setActionToast('组合夏普比率 2.18 · 风险评级稳健')}
+              onPress={() => setActionToast('已响应「智投」：组合夏普比率 2.18 · 稳健')}
             />
           </View>
 
-          {/* Subtle Status Hint */}
           <View
-            layout={{
-              paddingHorizontal: 14,
-              paddingVertical: 10,
-              borderWidth: 1,
-            }}
-            style={{
-              background: theme.surface,
-              borderColor: theme.hairline,
-              cornerRadius: 14,
-            }}
+            layout={{ paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1 }}
+            style={{ background: theme.surface, borderColor: theme.hairline, cornerRadius: 14 }}
           >
             <Text fontSize={12} color={theme.inkSecondary} numberOfLines={1}>
               {actionToast}
@@ -512,18 +481,14 @@ function PortfolioHomeScreen() {
 
             <View
               layout={{ borderWidth: 1, overflow: 'hidden' }}
-              style={{
-                background: theme.surface,
-                borderColor: theme.hairline,
-                cornerRadius: 22,
-              }}
+              style={{ background: theme.surface, borderColor: theme.hairline, cornerRadius: 22 }}
             >
               {HOLDINGS.map((item, idx) => (
                 <HoldingRow
                   key={item.id}
                   item={item}
                   isLast={idx === HOLDINGS.length - 1}
-                  onOpen={(holding) => navigation.push('HoldingDetail', { holding })}
+                  onOpen={openHolding}
                 />
               ))}
             </View>
@@ -554,7 +519,6 @@ function HoldingDetailScreen({
     <View layout={{ flex: 1, paddingTop: insets.top }} style={{ background: theme.canvas }}>
       <ScrollView layout={{ flex: 1 }}>
         <ScrollViewContent layout={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 36, gap: 20 }}>
-          {/* Nav Bar */}
           <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <SpringButton
               label="返回"
@@ -566,7 +530,6 @@ function HoldingDetailScreen({
             <FpsPill />
           </View>
 
-          {/* Hero Identity with SharedElement */}
           <View layout={{ alignItems: 'center', gap: 12, paddingTop: 4 }}>
             <AssetMonogram item={holding} size={84} />
             <View layout={{ alignItems: 'center', gap: 4 }}>
@@ -593,14 +556,9 @@ function HoldingDetailScreen({
             </View>
           </View>
 
-          {/* Clean Bar Chart Surface */}
           <View
             layout={{ padding: 20, gap: 18, borderWidth: 1 }}
-            style={{
-              background: theme.surface,
-              borderColor: theme.hairline,
-              cornerRadius: 24,
-            }}
+            style={{ background: theme.surface, borderColor: theme.hairline, cornerRadius: 24 }}
           >
             <View
               layout={{
@@ -641,7 +599,6 @@ function HoldingDetailScreen({
             </View>
           </View>
 
-          {/* Metrics Grid */}
           <View layout={{ flexDirection: 'row', gap: 12 }}>
             <View
               layout={{ flex: 1, padding: 16, gap: 4, borderWidth: 1 }}
@@ -659,7 +616,6 @@ function HoldingDetailScreen({
             </View>
           </View>
 
-          {/* CTA Bar */}
           <View layout={{ flexDirection: 'row', gap: 12 }}>
             <View layout={{ flex: 1 }}>
               <SpringButton
@@ -672,7 +628,7 @@ function HoldingDetailScreen({
               <SpringButton
                 label="减持"
                 variant="glass"
-                onPress={() => setOrderNotice(`已打开 ${holding.symbol} 限价卖出面板`)}
+                onPress={() => setOrderNotice(`已模拟提交 ${holding.symbol} 限价卖出委托`)}
               />
             </View>
           </View>

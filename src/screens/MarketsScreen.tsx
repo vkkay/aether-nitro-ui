@@ -17,7 +17,7 @@ import {
   type ListRenderers,
 } from 'nitro-ui-renderer'
 import chevronLeftIcon from '../assets/icons/chevron-left.svg'
-import { FpsPill } from '../components/FpsMonitor'
+import { FpsPill, recordPerfEvent } from '../components/FpsMonitor'
 import { SpringButton } from '../components/SpringButton'
 import { AssetMonogramPalettes, useTheme } from '../theme'
 
@@ -47,7 +47,7 @@ type MarketStackParams = {
 
 const MarketStack = createStackNavigator<MarketStackParams>()
 
-const PREFIXES = ['AET', 'NVX', 'QNT', 'SOL', 'ARC', 'VLT', 'NXS', 'LUMEN', 'ORBT', 'STRM'] as const
+const PREFIXES = ['AET', 'NVX', 'QNT', 'SOL', 'ARC', 'VLT', 'NXS', 'LUM', 'ORB', 'STR'] as const
 const NAMES = [
   'Aether Quantum',
   'Novus Silicon',
@@ -246,7 +246,10 @@ function MarketsListScreen() {
   const navigation = useNavigation<StackNavigationProp<MarketStackParams, 'MarketsList'>>()
   const [sector, setSector] = useState<'全部' | '科技' | '加密' | 'ETF'>('全部')
   const [liveFeed, setLiveFeed] = useState(false)
-  const [telemetry, setTelemetry] = useState('10,000 支标的 · 主线程同步复用池已就绪')
+  const [sortDesc, setSortDesc] = useState(true)
+  const [telemetry, setTelemetry] = useState('已装载 10,000 条原生复用行情 · 狂滑零白屏')
+  const [totalShown, setTotalShown] = useState(TOTAL_TICKERS)
+  const ipoSeqRef = useRef(0)
 
   const catalogRef = useRef<TickerData[] | null>(null)
   if (catalogRef.current === null) {
@@ -264,7 +267,10 @@ function MarketsListScreen() {
     })
     ds.replaceData(buildRowsFromCatalog(catalogRef.current!, '全部'), false)
     const dt = performance.now() - t0
-    setTimeout(() => setTelemetry(`首屏装载 10,000 条行情耗时 ${dt.toFixed(1)} ms`), 0)
+    setTimeout(() => {
+      setTelemetry(`初始装载 10,000 支标的耗时 ${dt.toFixed(1)} ms`)
+      recordPerfEvent('10K列表', '初始装载 10,000 行', dt)
+    }, 0)
     return ds
   })
 
@@ -305,17 +311,77 @@ function MarketsListScreen() {
     const rows = buildRowsFromCatalog(catalogRef.current!, nextSector)
     dataSource.replaceData(rows, false)
     const dt = performance.now() - t0
-    setTelemetry(`切换「${nextSector}」(${rows.length} 行) Diff 耗时 ${dt.toFixed(1)} ms`)
+    const count = rows.filter((r) => r.type === 'ticker').length
+    setTotalShown(count)
+    setTelemetry(`切换「${nextSector}」(${count.toLocaleString()} 支) Diff 耗时 ${dt.toFixed(1)} ms`)
+    recordPerfEvent('10K列表', `筛选「${nextSector}」${count}行`, dt)
+  }
+
+  const handleInsertIpo = () => {
+    const t0 = performance.now()
+    ipoSeqRef.current += 1
+    const seq = ipoSeqRef.current
+    const tk = formatTicker(
+      `ipo-${seq}`,
+      `IPO${seq}`,
+      `新股实时上市 #${seq} (原生插入动画)`,
+      '科技',
+      128 + seq * 7.5,
+      12.4 + (seq % 15),
+      '量 99.8M',
+      seq % AssetMonogramPalettes.length,
+    )
+    catalogRef.current!.unshift(tk)
+    dataSource.insertItem(1, { type: 'ticker', key: tk.id, data: tk })
+    const dt = performance.now() - t0
+    setTotalShown((c) => c + 1)
+    setTelemetry(`顶部原生插入 IPO${seq} · 耗时 ${dt.toFixed(2)} ms`)
+    recordPerfEvent('10K列表', `insertItem 顶部插入 IPO${seq}`, dt)
+  }
+
+  const handleBatchPatch = () => {
+    const t0 = performance.now()
+    let updated = 0
+    for (let i = 1; i < Math.min(35, dataSource.itemCount) && updated < 15; i++) {
+      const row = dataSource.getItem(i)
+      if (row.type === 'ticker') {
+        const drift = (Math.random() - 0.45) * 4.5
+        const nextPrice = Math.max(1, row.data.price + drift)
+        const nextPct = Math.max(-19.9, Math.min(29.9, row.data.changePct + drift * 0.25))
+        dataSource.updateItem(i, {
+          ...row,
+          data: formatTicker(
+            row.data.id,
+            row.data.symbol,
+            row.data.name,
+            row.data.sector,
+            nextPrice,
+            nextPct,
+            row.data.volumeText,
+            row.data.paletteIndex,
+          ),
+        })
+        updated += 1
+      }
+    }
+    const dt = performance.now() - t0
+    setTelemetry(`定点原地更新 ${updated} 支报价 · 耗时 ${dt.toFixed(2)} ms`)
+    recordPerfEvent('10K列表', `updateItem 批量刷新 ${updated} 行`, dt)
   }
 
   const handleSortByGain = () => {
     const t0 = performance.now()
-    const sorted = [...catalogRef.current!].sort((a, b) => b.changePct - a.changePct)
+    const nextDesc = !sortDesc
+    setSortDesc(nextDesc)
+    const sorted = [...catalogRef.current!].sort((a, b) =>
+      nextDesc ? b.changePct - a.changePct : a.changePct - b.changePct,
+    )
     catalogRef.current = sorted
     const rows = buildRowsFromCatalog(sorted, sector)
     dataSource.replaceData(rows, false)
     const dt = performance.now() - t0
-    setTelemetry(`10,000 条全量按涨幅排序 + 同步提交耗时 ${dt.toFixed(1)} ms`)
+    setTelemetry(`10,000 条${nextDesc ? '涨幅降序' : '涨幅升序'} Diff 耗时 ${dt.toFixed(1)} ms`)
+    recordPerfEvent('10K列表', `10K 全量排序 (${nextDesc ? '降序' : '升序'})`, dt)
   }
 
   useEffect(() => {
@@ -323,14 +389,14 @@ function MarketsListScreen() {
     const timer = setInterval(() => {
       const t0 = performance.now()
       let touched = 0
-      const maxScan = Math.min(28, dataSource.itemCount)
+      const maxScan = Math.min(24, dataSource.itemCount)
       for (let i = 0; i < maxScan && touched < 6; i++) {
         const idx = 1 + Math.floor(Math.random() * Math.max(1, maxScan - 1))
         const row = dataSource.getItem(idx)
         if (row.type === 'ticker') {
-          const drift = (Math.random() - 0.48) * 2.4
+          const drift = (Math.random() - 0.48) * 2.8
           const nextPrice = Math.max(1, row.data.price + drift)
-          const nextPct = Math.max(-19.9, Math.min(29.9, row.data.changePct + drift * 0.15))
+          const nextPct = Math.max(-19.9, Math.min(29.9, row.data.changePct + drift * 0.18))
           dataSource.updateItem(idx, {
             ...row,
             data: formatTicker(
@@ -348,8 +414,8 @@ function MarketsListScreen() {
         }
       }
       const dt = performance.now() - t0
-      setTelemetry(`实时撮合推流 · 定点刷新 ${touched} 支耗时 ${dt.toFixed(2)} ms`)
-    }, 220)
+      setTelemetry(`实时推流开启中 · 每 200ms 刷新 ${touched} 支 (${dt.toFixed(2)} ms)`)
+    }, 200)
     return () => clearInterval(timer)
   }, [liveFeed, dataSource])
 
@@ -357,11 +423,11 @@ function MarketsListScreen() {
 
   return (
     <View layout={{ flex: 1, paddingTop: insets.top }} style={{ background: theme.canvas }}>
-      <View layout={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 10, gap: 12 }}>
+      <View layout={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 10, gap: 10 }}>
         <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
           <View layout={{ gap: 2 }}>
             <Text fontSize={12} fontWeight="semibold" color={theme.inkSecondary}>
-              GLOBAL LIVE MARKETS
+              {`GLOBAL MARKETS · ${totalShown.toLocaleString()} 支原生行`}
             </Text>
             <Text fontSize={28} fontWeight="bold" color={theme.ink}>
               全球行情
@@ -370,6 +436,7 @@ function MarketsListScreen() {
           <FpsPill />
         </View>
 
+        {/* Sector Tabs */}
         <View layout={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
           {sectors.map((s) => (
             <SpringButton
@@ -382,19 +449,31 @@ function MarketsListScreen() {
           ))}
         </View>
 
-        <View layout={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-          <View layout={{ flex: 1 }}>
-            <Text fontSize={12} color={theme.inkSecondary} numberOfLines={1}>
-              {telemetry}
-            </Text>
-          </View>
-          <SpringButton label="万行排序" variant="glass" compact onPress={handleSortByGain} />
+        {/* Clear Interactive Benchmark Bar */}
+        <View layout={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+          <SpringButton label="+新股插入" variant="glass" compact onPress={handleInsertIpo} />
+          <SpringButton label="定点更新15行" variant="glass" compact onPress={handleBatchPatch} />
+          <SpringButton label={sortDesc ? '万行排序↓' : '万行排序↑'} variant="glass" compact onPress={handleSortByGain} />
           <SpringButton
-            label={liveFeed ? '暂停跳价' : '实时跳价'}
+            label={liveFeed ? '停止跳价' : '实时跳价'}
             active={liveFeed}
             compact
             onPress={() => setLiveFeed((v) => !v)}
           />
+        </View>
+
+        {/* Highlighted Telemetry Pill */}
+        <View
+          layout={{ paddingHorizontal: 12, paddingVertical: 8, borderWidth: 1 }}
+          style={{
+            background: theme.actionSoft,
+            borderColor: theme.action,
+            cornerRadius: 12,
+          }}
+        >
+          <Text fontSize={12} fontWeight="semibold" color={theme.action} numberOfLines={1}>
+            {telemetry}
+          </Text>
         </View>
       </View>
 
@@ -462,7 +541,7 @@ function TickerDetailScreen({
           原生列表 + 共享元素转场
         </Text>
         <Text fontSize={13} color={theme.inkSecondary}>
-          从 10,000 条原生复用行中点击展开，在 iOS 26 真机上自动启用 UIKit 交互式 Zoom 转场，在 Android 17 上驱动原生 Fragment 共享元素动画。
+          从 10,000 条原生复用行中点击展开，在 iOS 26+ 上驱动 UIKit 交互式 Zoom 转场，在 Android 上驱动原生 Fragment 共享元素动画。
         </Text>
       </View>
     </View>
